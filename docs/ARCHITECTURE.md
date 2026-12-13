@@ -85,6 +85,14 @@ Routine の作りに注意: 毎回新しいセッションを立てる Routine �
 そのセッションが GitHub MCP の `actions_run_trigger` で起動する形にしている。**このセッションはアーカイブしない。**
 消えたら、リポジトリ付きのセッションを作り直し、Routine の宛先をそのセッションにして作り直す。
 
+2026-12 の障害: GitHub MCP が廃止され、常駐セッションは `gh api` で dispatch するようになった。12-06 8:12 の回で
+その `gh api` が自動モードの権限チェックに1回拒否され、常駐セッションは会話にその拒否が残っているため、以後毎回
+「前回拒否されたので再試行しない」と返して何もしなくなった（12-06〜12-13 の朝の取得が止まった）。
+同じ時期に GitHub の予約実行も 11-16 を最後に1回も走っていなかったため、予備も効かなかった。
+対処: 予約の分を 17→23 に変えて登録し直した。Routine の指示は「毎回必ず
+`gh api -X POST repos/tonpe3141-ctrl/garmin-to-notion/actions/workflows/sync_garmin_to_notion.yml/dispatches -f ref=main -f 'inputs[skip_if_done]=true'`
+を1行のまま実行する」に変える。朝の取得が止まったら、まず Routine の実行ログ（常駐セッションの最後の返答）を見る。
+
 ## 活動の重複（2026-10-26 に修正）
 
 Playwright の事前取得（`scripts/refresh_garmin_cookies_playwright.py`）は、ページネーション用に自分で呼んだ `fetch` のレスポンスも
