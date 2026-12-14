@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 「成長の記録」タブ（カレンダー・推移）用の履歴を書き出す。
+ * ホームのカレンダーと「成長の記録」タブ（推移）用の履歴を書き出す。
  *
  *   node scripts/export_run_history.js <dashboard.html | entry.json> <out.json>
  *

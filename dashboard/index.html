@@ -42,12 +42,13 @@
     ホーム       … カウントダウン（次の関門の札・シーズンの帯に関門の点。本命の前のレースが14日を切ったらそちらを大きく）/
                    今日の走り（判定・4指標・ラップの帯・要点の札・次の一手）/
                    次のメニュー（区間の帯・帯ごとの目標・この日の宿題。区間の一覧・切り替え条件・準備は畳む）/ 体感メモ（本人が書く。2026-10-26〜）/ 体調 /
-                   現在地（フル予測・走力 VDOT・Mペースの3枚、積み上げのスタンプ、直近7日・今月）/ 今日の読みもの
+                   現在地（フル予測・走力 VDOT・Mペースの3枚、積み上げのスタンプ、直近7日・今月）/
+                   トレーニングカレンダー（月を選べる。2026-12-14 に「成長の記録」から移した）/ 今日の読みもの
                    開いた時刻が翌朝なら「今日のメニュー」を先頭に出す（分析は前日12:00のものなので）
     走りの詳細   … 講評（要は → 課題と次の一手 → 良かった点。2026-11-03〜）・全指標・ラップ・4軸の評価・週とシーズンの視点
     予定         … この先1週間・シーズンの帯とフェーズ
     コンディション … 健康データ
-    成長の記録   … トレーニングカレンダー（月を選べる）・ロングと積み上げの目標・走力の階段・自己記録・週間走行距離の推移・
+    成長の記録   … ロングと積み上げの目標・走力の階段・自己記録・週間走行距離の推移・
                    強度の配分・月間走行距離・Mペースの持続力（M帯の区間の心拍も）・有酸素の効率・読みものの記録
     ペース帯は DATA.season.zones（プロファイルの「ペースゾーン定義」の表を splice が差し込む。2026-10-19〜。ステディは 2026-10-26〜）
     月間計画・段階・判定の機会・積み上げの目標も DATA.season（同じくプロファイルの表。2026-10-26〜）
@@ -1932,7 +1933,7 @@ footer {
   }
 
   /* 直近14日の評価の並び（ホーム・2026-11-15〜）。1回ごとの判定より「△ が続いているか」のほうが次の行動を変えるので、
-     走りのカードの頭に出す。履歴（db）が読めたときだけ。押すと「成長の記録」のカレンダーへ。 */
+     走りのカードの頭に出す。履歴（db）が読めたときだけ。押すとホームのカレンダーへ。 */
   function trailHtml() {
     if (histState !== "ready" || !dataDay) return "";
     const dm = dayModel();
@@ -1947,7 +1948,7 @@ footer {
     let low = 0;
     for (let i = judged.length - 1; i >= 0 && (judged[i].v === "△" || judged[i].v === "✕"); i--) low++;
     const note = low >= 2 ? `<b class="low">△以下が${low}回続く</b>` : `○以上 <b>${ok}</b>/${judged.length}回`;
-    return `<button type="button" class="trail-b" data-go="grow" aria-label="直近14日の評価。○以上 ${ok}回、評価のある走り ${judged.length}回${low >= 2 ? `。△以下が${low}回続いている` : ""}">
+    return `<button type="button" class="trail-b" data-jump="gcal" aria-label="直近14日の評価。○以上 ${ok}回、評価のある走り ${judged.length}回${low >= 2 ? `。△以下が${low}回続いている` : ""}">
       <span class="trail-l">直近14日</span>
       <span class="trail-c">${cells.map(c => `<i class="${c.v ? vcls(c.v) : "v-none"}${c.iso === dataDay ? " now" : ""}" title="${mdOf(c.iso)}(${dowOf(c.iso)})">${c.v ? esc(c.v) : c.ran ? "·" : ""}</i>`).join("")}</span>
       <span class="trail-n">${note}</span></button>`;
@@ -2298,11 +2299,19 @@ footer {
         <div class="goalline"><span>目盛り＝日割り</span>${wk.monthKm >= target ? `<b>月間${plan ? "計画" : "目標"} 到達 ✓</b>` : left > 0 ? `<span>あと ${kmFmt(target - wk.monthKm)}km（1日 ${kmFmt(need)}km）</span>` : `<span>あと ${kmFmt(target - wk.monthKm)}km</span>`}</div></div>`;
   }
 
+  // トレーニングカレンダー（ホーム・2026-12-14〜。それまでは「成長の記録」の先頭）
+  function calCard() {
+    return `<section class="card" id="gcal">
+      <div class="card-head"><h2>トレーニングカレンダー</h2><span class="sub">週は月曜始まり</span></div>
+      <div class="card-body" id="cal">${calendarHtml()}</div>
+    </section>`;
+  }
+
   function kpiCard() {
     return `<section class="card">
       <div class="card-head"><h2>現在地</h2><span class="sub">${esc(goalName)}に向けて</span></div>
       <div class="card-body"><div class="stack" id="kpi" style="gap:14px">${kpiHtml()}</div>
-        <button class="more" type="button" data-go="grow">カレンダーと推移 →</button></div>
+        <button class="more" type="button" data-go="grow">推移と記録 →</button></div>
     </section>`;
   }
 
@@ -3548,14 +3557,10 @@ footer {
   }
 
   // 成長の記録は縦に長いので、先頭に見出しへ飛ぶ札を置く（2026-11-02〜）
-  const GNAV = [["gcal", "カレンダー"], ["longs", "ロング"], ["ladder", "走力"], ["rec", "自己記録"], ["wkly", "週間"],
+  const GNAV = [["longs", "ロング"], ["ladder", "走力"], ["rec", "自己記録"], ["wkly", "週間"],
     ["mix", "強度"], ["mon", "月間"], ["prog", "M・効率・予測"], ["garch", "読みもの"]];
   function growPanel() {
     return `<nav class="gnav" aria-label="成長の記録の見出し">${GNAV.map(([id, l]) => `<button type="button" data-jump="${id}">${l}</button>`).join("")}</nav>
-      <section class="card" id="gcal">
-        <div class="card-head"><h2>トレーニングカレンダー</h2><span class="sub">週は月曜始まり</span></div>
-        <div class="card-body" id="cal">${calendarHtml()}</div>
-      </section>
       <div class="stack" id="longs">${longsHtml()}</div>
       <div class="stack" id="ladder">${ladderHtml()}</div>
       <div class="stack" id="rec">${recordsHtml()}</div>
@@ -3615,8 +3620,8 @@ footer {
     const healthWarn = ((D.health && D.health.summary) || []).some(s => s.state === "warn" || s.state === "crit");
     // ホームの並び: 分析した日のうちは「走り → 明日」、翌朝以降は「今日のメニュー → 体調 → 昨日の走り」
     const home = MODE === "same"
-      ? [goalBlock(), runCard(), menuCard(), memoCard(), condMini(), kpiCard(), newsCard()]
-      : [goalBlock(), menuCard(), condMini(), runCard(), memoCard(), kpiCard(), newsCard()];
+      ? [goalBlock(), runCard(), menuCard(), memoCard(), condMini(), kpiCard(), calCard(), newsCard()]
+      : [goalBlock(), menuCard(), condMini(), runCard(), memoCard(), kpiCard(), calCard(), newsCard()];
     const tabDefs = [
       { id: "home",   label: "ホーム",         short: "ホーム", body: home.join("") },
       { id: "run",    label: "走りの詳細",     short: "走り",   warn: runWarn, body: runPanel() },
