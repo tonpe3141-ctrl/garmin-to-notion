@@ -168,24 +168,3 @@ jobs:
           else
             echo "⚠ トークンファイルが存在しません。GARTH_TOKENS_B64 は更新されていません。"
           fi
-
-      # 2026-12-20 追加: 取得に成功したら、Claude の定時タスク「ランニング 日次コーチ」を
-      # すぐ起動する（API トリガー）。12:00 の予約を待たない。
-      # シークレット未設定のときや起動に失敗したときは何もしない（タスク側の予備の予約で動く）。
-      - name: 日次コーチを起動する
-        if: success()
-        env:
-          FIRE_URL: ${{ secrets.CLAUDE_FIRE_COACH_URL }}
-          FIRE_TOKEN: ${{ secrets.CLAUDE_FIRE_COACH_TOKEN }}
-        run: |
-          if [ -z "$FIRE_URL" ] || [ -z "$FIRE_TOKEN" ]; then
-            echo "CLAUDE_FIRE_COACH_URL / CLAUDE_FIRE_COACH_TOKEN が未設定のため起動しません。"
-            exit 0
-          fi
-          curl -sS --fail-with-body -X POST "$FIRE_URL" \
-            -H "Authorization: Bearer $FIRE_TOKEN" \
-            -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
-            -H "anthropic-version: 2023-06-01" \
-            -H "Content-Type: application/json" \
-            -d '{"text": "event=garmin_sync_succeeded source=garmin-to-notion"}' \
-            || echo "起動に失敗しました（タスク側の予備の予約で動きます）"
