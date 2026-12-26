@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOC_ID = "1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU"
 DEFAULT_SHEET_ID = "1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
-FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview")
+FALLBACK_MODELS = ("gemini-3.1-flash-lite-preview", "gemini-3.5-flash", "gemini-3-flash-preview")
 JST = timezone(timedelta(hours=9))
 DOW_JA = ["月", "火", "水", "木", "金", "土", "日"]
 VALID_ZONES = {"E", "S", "M", "T", "R", "rest"}
@@ -292,7 +292,7 @@ def call_gemini_json(api_key: str, model: str, prompt: str) -> dict:
         )
         for attempt in range(2):
             try:
-                with urllib.request.urlopen(req, timeout=120) as resp:
+                with urllib.request.urlopen(req, timeout=60) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
                 if m_name != model:
                     print(f"フォールバックモデル {m_name} で生成しました。")
@@ -309,6 +309,10 @@ def call_gemini_json(api_key: str, model: str, prompt: str) -> dict:
                     print(f"Gemini API ({m_name}) HTTP {e.code} のため別モデルを試します...", file=sys.stderr)
                     break
                 raise last_err from e
+            except (urllib.error.URLError, TimeoutError) as e:
+                last_err = RuntimeError(f"Gemini API ({m_name}) 通信/タイムアウト: {e}")
+                print(f"Gemini API ({m_name}) 通信/タイムアウトのため別モデルを試します... ({e})", file=sys.stderr)
+                break
         if body is not None:
             break
     if body is None:
