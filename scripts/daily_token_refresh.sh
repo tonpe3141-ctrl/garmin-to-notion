@@ -6,10 +6,10 @@
 # set -e を使わない: トークン生成が失敗しても、過去のトークンが残っていれば
 # GitHub Secret 更新をスキップして完了できるようにする。
 
-PROJECT_DIR="$HOME/Projects/garmin-to-notion"
+PROJECT_DIR="$HOME/Projects/ai-running-coach"
 PYTHON="$PROJECT_DIR/.venv/bin/python3"
 LOG_FILE="$HOME/Library/Logs/garmin-token-refresh.log"
-REPO="tonpe3141-ctrl/garmin-to-notion"
+REPO="tonpe3141-ctrl/ai-running-coach"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"

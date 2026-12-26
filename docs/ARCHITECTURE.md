@@ -90,7 +90,7 @@ Routine の作りに注意: 毎回新しいセッションを立てる Routine �
 「前回拒否されたので再試行しない」と返して何もしなくなった（12-06〜12-13 の朝の取得が止まった）。
 同じ時期に GitHub の予約実行も 11-16 を最後に1回も走っていなかったため、予備も効かなかった。
 対処: 予約の分を 17→23 に変えて登録し直した。Routine の指示は「毎回必ず
-`gh api -X POST repos/tonpe3141-ctrl/garmin-to-notion/actions/workflows/sync_garmin_to_notion.yml/dispatches -f ref=main -f 'inputs[skip_if_done]=true'`
+`gh api -X POST repos/tonpe3141-ctrl/ai-running-coach/actions/workflows/sync_garmin_to_notion.yml/dispatches -f ref=main -f 'inputs[skip_if_done]=true'`
 を1行のまま実行する」に変える。朝の取得が止まったら、まず Routine の実行ログ（常駐セッションの最後の返答）を見る。
 
 ## 活動の重複（2026-10-26 に修正）

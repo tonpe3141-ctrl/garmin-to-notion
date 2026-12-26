@@ -11,7 +11,7 @@
 | 練習種別の判定基準・評価軸 | `docs/claude_project_running_instructions.md` |
 | 直近の走り・ラップ・睡眠/HRV/ボディバッテリー・レース予測 | Google ドライブ「Garmin Running Log (Document)」(`1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU`) |
 | 4週より前の全活動・日次の健康データ・週次推移 | Google ドライブ「Garmin Running Log」スプレッドシート (`1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y`) |
-| 公開ダッシュボード（固定 URL） | `https://tonpe3141-ctrl.github.io/garmin-to-notion/` |
+| 公開ダッシュボード（固定 URL） | `https://tonpe3141-ctrl.github.io/ai-running-coach/` |
 
 ## 自動実行スケジュール（Mac が閉じていても稼働・サブスク枠）
 
@@ -26,7 +26,7 @@
      - Web 検索で曜日テーマに沿った実在するランニング記事を `news` として取得（見つからない日は `null`）
      - `scripts/splice_dashboard.js`（＋`check_dashboard.js` 検証）と `scripts/export_widget_data.js --json` で `index.html` と `widget.json` を生成し、`gh-pages` ブランチへ push（`publish --push`）
 3. **GitHub Pages デプロイ（`Publish Dashboard`）**: `.github/workflows/publish_dashboard.yml`
-   - `gh-pages` ブランチへの push をトリガーに `https://tonpe3141-ctrl.github.io/garmin-to-notion/` へ自動デプロイ（API キー不要）
+   - `gh-pages` ブランチへの push をトリガーに `https://tonpe3141-ctrl.github.io/ai-running-coach/` へ自動デプロイ（API キー不要）
 
 ## 体感メモ・プライバシーの補足
 

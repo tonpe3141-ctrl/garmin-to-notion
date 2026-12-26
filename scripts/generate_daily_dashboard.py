@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOC_ID = "1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU"
 DEFAULT_SHEET_ID = "1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y"
-DEFAULT_PUBLISHED_URL = "https://tonpe3141-ctrl.github.io/garmin-to-notion/"
+DEFAULT_PUBLISHED_URL = "https://tonpe3141-ctrl.github.io/ai-running-coach/"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_MODELS = ("gemini-3.1-flash-lite-preview", "gemini-3.5-flash", "gemini-3-flash-preview")
 WEEKDAY_NEWS_THEMES = {
