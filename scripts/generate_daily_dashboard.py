@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOC_ID = "1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU"
 DEFAULT_SHEET_ID = "1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
 JST = timezone(timedelta(hours=9))
 DOW_JA = ["月", "火", "水", "木", "金", "土", "日"]
 VALID_ZONES = {"E", "S", "M", "T", "R", "rest"}
@@ -270,8 +271,7 @@ def read_sheet_history(sheet_id: str, sa_json_str: str) -> list[dict]:
 
 
 def call_gemini_json(api_key: str, model: str, prompt: str) -> dict:
-    """Gemini API を REST 呼び出しし、構造化 JSON を返す。"""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    """Gemini API を REST 呼び出しし、構造化 JSON を返す。一時エラー時はリトライ＋フォールバックする。"""
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -279,28 +279,38 @@ def call_gemini_json(api_key: str, model: str, prompt: str) -> dict:
             "responseMimeType": "application/json",
         },
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    models_to_try = [model] + [m for m in FALLBACK_MODELS if m != model]
     last_err: Exception | None = None
     body: dict | None = None
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+    for m_name in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={api_key}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                if m_name != model:
+                    print(f"フォールバックモデル {m_name} で生成しました。")
+                break
+            except urllib.error.HTTPError as e:
+                err = e.read().decode("utf-8", errors="replace")
+                last_err = RuntimeError(f"Gemini API ({m_name}) HTTP {e.code}: {err[:500]}")
+                if e.code in (429, 500, 502, 503, 504) and attempt < 1:
+                    wait = 5
+                    print(f"Gemini API ({m_name}) HTTP {e.code} のため {wait} 秒後にリトライします...", file=sys.stderr)
+                    time.sleep(wait)
+                    continue
+                if e.code in (404, 429, 500, 502, 503, 504):
+                    print(f"Gemini API ({m_name}) HTTP {e.code} のため別モデルを試します...", file=sys.stderr)
+                    break
+                raise last_err from e
+        if body is not None:
             break
-        except urllib.error.HTTPError as e:
-            err = e.read().decode("utf-8", errors="replace")
-            last_err = RuntimeError(f"Gemini API HTTP {e.code}: {err[:500]}")
-            if e.code in (429, 500, 502, 503, 504) and attempt < 2:
-                wait = 5 * (attempt + 1)
-                print(f"Gemini API HTTP {e.code} のため {wait} 秒後にリトライします ({attempt + 1}/3)...", file=sys.stderr)
-                time.sleep(wait)
-                continue
-            raise last_err from e
     if body is None:
         raise last_err or RuntimeError("Gemini API 呼び出しに失敗しました")
 
