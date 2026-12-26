@@ -179,13 +179,18 @@ def normalize_data(data: dict, now_jst: datetime, doc_id: str) -> dict:
     url = to_str(news.get("url"))
     if not re.match(r"^https?://[^\s\"<>]+$", url, flags=re.I):
         news["url"] = f"https://docs.google.com/document/d/{doc_id}/edit"
-    pub = to_str(news.get("published"), today_d.strftime("%Y-%m"))
+    pub = to_str(news.get("published"), today_str)
     if not re.match(r"^\d{4}-\d{2}(-\d{2})?$", pub):
-        pub = today_d.strftime("%Y-%m")
+        pub = today_str
+    elif len(pub) == 7:
+        if pub >= today_d.strftime("%Y-%m"):
+            pub = today_str
+        else:
+            pub = pub + "-01"
     else:
-        pub_d = parse_iso_date(pub if len(pub) == 10 else pub + "-01")
-        if pub_d and pub_d > today_d:
-            pub = today_d.strftime("%Y-%m")
+        pub_d = parse_iso_date(pub)
+        if not pub_d or pub_d > today_d:
+            pub = today_str
     news["published"] = pub
     news.pop("more", None)  # URL検証エラーを避ける
 
@@ -505,7 +510,7 @@ dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オ
 【出力 JSON スキーマ】
 {{
   "meta": {{ "generatedAt": "{gen_at}", "sourceUpdatedAt": "ログ先頭の最終更新日時", "sourceFresh": false }},
-  "news": {{ "theme": "トレーニング", "kind": "コラム", "title": "...", "source": "...", "url": "https://docs.google.com/document/d/{doc_id}/edit", "published": "{today_d.strftime('%Y-%m')}", "summary": "...", "takeaway": "..." }},
+  "news": {{ "theme": "トレーニング", "kind": "コラム", "title": "...", "source": "...", "url": "https://docs.google.com/document/d/{doc_id}/edit", "published": "{today_str}", "summary": "...", "takeaway": "..." }},
   "race": {{ "name": "...", "date": "YYYY-MM-DD", "goal": "...", "pace": "...", "daysLeft": 0 }},
   "tuneup": {{ "name": "...", "date": "YYYY-MM-DD", "daysLeft": 0 }},
   "phase": {{ "name": "...", "window": "...", "policy": "...", "weeklyTarget": "..." }},
