@@ -1629,7 +1629,18 @@ footer {
         } else {
           histState = "off";
         }
-        notesState = "off";
+        try {
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith("garmin_note_")) {
+              const n = JSON.parse(localStorage.getItem(k) || "null");
+              if (n && n.d) notesMap[n.d] = n;
+            }
+          }
+          notesState = "ready";
+        } catch (_e) {
+          notesState = "off";
+        }
         paintAsync();
         return;
       }
@@ -3540,13 +3551,26 @@ footer {
     </section>`;
   }
   async function saveMemo() {
-    if (!dbRef || memoBusy) return;
+    if (memoBusy) return;
     const n = memoDraft || {};
     const doc = {
       kind: "note", d: memoDay, legs: Number.isInteger(n.legs) ? n.legs : null, rpe: Number.isInteger(n.rpe) ? n.rpe : null,
       pain: typeof n.pain === "boolean" ? n.pain : null, painWhere: n.pain === true ? String(n.painWhere || "").slice(0, 60) : "",
       strength: n.strength === true, memo: String(n.memo || "").slice(0, 300), at: new Date().toISOString()
     };
+    if (!dbRef) {
+      try {
+        localStorage.setItem("garmin_note_" + memoDay, JSON.stringify(doc));
+        notesMap[memoDay] = doc; memoDraft = { ...doc }; memoDirty = false; memoEdit = false;
+        memoMsg = { t: "このブラウザに保存しました（端末内）", cls: "ok" };
+      } catch (_e) {
+        memoMsg = { t: "ブラウザへの保存に失敗しました", cls: "err" };
+      }
+      repaintMemo();
+      const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+      set("cal", calendarHtml()); set("kpi", kpiHtml()); set("longs", longsHtml());
+      return;
+    }
     memoBusy = true; memoMsg = { t: "保存しています…", cls: "" }; repaintMemo();
     try {
       await dbRef.collection("runs").doc(NOTE_PREFIX + memoDay).set(doc);

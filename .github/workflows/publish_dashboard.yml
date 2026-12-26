@@ -5,8 +5,8 @@ on:
     workflows: ["Running Log"]
     types: [completed]
   schedule:
-    # 毎日 12:00 JST（03:00 UTC）に予備として実行
-    - cron: '0 3 * * *'
+    # 毎日 12:17 JST（03:17 UTC）に予備として実行（:00 の混雑を避ける）
+    - cron: '17 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -47,6 +47,7 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           DRIVE_LOG_DOC_ID: '1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU'
           DRIVE_SHEET_ID: '1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y'
+          PUBLISHED_DASHBOARD_URL: 'https://tonpe3141-ctrl.github.io/garmin-to-notion/'
         run: python scripts/generate_daily_dashboard.py
 
       - name: Upload Pages artifact

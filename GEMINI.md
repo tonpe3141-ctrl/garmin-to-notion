@@ -1,7 +1,7 @@
 # Gemini ランニングコーチ運用ガイド
 
-このリポジトリは Claude 環境から **Gemini 環境**へ移行したランニングコーチの仕組みです。
-質問への回答・講評・ニュース配信は、記憶や推測ではなく以下の最新データと正本を参照してください。
+このリポジトリは Claude 環境から **Gemini 環境（GitHub Actions + GitHub Pages）** へ移行したランニングコーチの仕組みです。
+質問への回答・講評・ダッシュボード更新は、記憶や推測ではなく以下の最新データと正本を参照してください。
 
 ## データの正（唯一の正）
 
@@ -11,21 +11,26 @@
 | 練習種別の判定基準・評価軸 | `docs/claude_project_running_instructions.md` |
 | 直近の走り・ラップ・睡眠/HRV/ボディバッテリー・レース予測 | Google ドライブ「Garmin Running Log (Document)」(`1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU`) |
 | 4週より前の全活動・日次の健康データ・週次推移 | Google ドライブ「Garmin Running Log」スプレッドシート (`1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y`) |
+| 公開ダッシュボード（固定 URL） | `https://tonpe3141-ctrl.github.io/garmin-to-notion/` |
 
-## Gemini でのスケジュール（2026-12-26 移行・改訂）
+## 自動実行スケジュール（Mac が閉じていても稼働）
 
-- **毎日の講評**: 毎日 12:00 ごろ (JST) — ドライブの「Garmin Running Log (Document)」と最新プロファイル前提で講評・明日のメニュー・7日予定を出力
-- **ランニング便り**: 毎週 月・木曜 19:45 ごろ (JST) — 最新ニュース・研究を調査して深掘り4〜7本・短信5〜10件を配信
+1. **Garmin データ同期（`Running Log`）**: `.github/workflows/sync_garmin_to_notion.yml`
+   - GitHub Actions 予約実行: `8:23 / 9:23 / 10:23 / 11:23 JST`（最初に成功した 1 回のみ取得し、Google ドライブを更新）
+2. **ダッシュボード生成・公開（`Publish Dashboard`）**: `.github/workflows/publish_dashboard.yml`
+   - 連動実行: `Running Log` 完了時に自動起動
+   - 定時予備: 毎日 `12:17 JST`（`03:17 UTC`、`:00` の混雑を回避）
+   - 処理内容（`scripts/generate_daily_dashboard.py`）:
+     - Google ドライブ（ドキュメント＋スプレッドシート）と前回公開ページのデータを取得
+     - `docs/athlete_profile.md` **全文** を渡して Gemini API（`gemini-3.5-flash-lite`、混雑・タイムアウト時はフォールバックモデルへ自動切替）で日次講評・翌日メニュー・7日予定を生成
+     - Google Search Grounding で曜日テーマに沿った実在するランニング記事を `news` として取得
+     - 過去のラン履歴（スプレッドシート生データ＋前回までの AI 評価済みエントリ）を `DATA.history` に統合し、`week`（直近7日・前週・当月累計）を機械的に再計算
+     - `scripts/splice_dashboard.js` で原本 `dashboard/index.html` に差し込み、`scripts/check_dashboard.js` 検証通過後に GitHub Pages へデプロイ
 
-## 移行後の構成と注意点
+## 体感メモ・プライバシーの補足
 
-- **Garmin データの毎朝同期**: GitHub Actions（`.github/workflows/sync_garmin_to_notion.yml`）が引き続き Google ドライブのドキュメントとスプレッドシートを更新します。
-  - Claude 時代は Routine「Garmin 同期キック」が 8:12 / 10:12 JST に `workflow_dispatch` で起動していましたが、Claude を停止すると **GitHub の予約実行（8:23 / 9:23 / 10:23 / 11:23 JST）のみ**になります。遅延や未実行が続く場合は、手動実行（Actions タブ → Run workflow）または別手段（macOS の `cron`/`launchd` や GAS 等）でのキックをご検討ください。
-  - 最新コミット（`e479fbc`）で追加された Claude の Routine API 起動処理（`CLAUDE_FIRE_COACH_URL`）はローカルの `.github/workflows/sync_garmin_to_notion.yml` から削除済みです（GitHub へ反映するにはコミット・プッシュが必要です）。
-- **ダッシュボード**: GitHub の `dashboard/index.html` **原本を土台**に最新データを差し込んで表示します（別デザインの再構築はしない）。体感メモ（脚の張り・痛み・補強の有無）はチャットで一言メモを返すか、ダッシュボード上のブラウザ内保存で記録します。
-- **Claude と動作が異なる点（注意点）**:
-  - Gemini の定期スケジュールはチャットへ講評を届ける仕組みのため、Claude Artifact のような「1つの固定URLを毎日自動で上書き更新し続ける」動作と、端末間のデータベース共有（過去の評価履歴・体感メモの自動引き継ぎ）はそのままではできません。
-  - 毎日のダッシュボード更新が必要なときはチャットで依頼するか、Google ドライブ上の最新ログを都度読み込む運用になります。
+- **体感メモ**: GitHub Pages 上ではブラウザ内（`localStorage`）に保存されます。別端末や AI への共有が必要な場合はチャットで一言メモを渡してください。
+- **公開設定**: 現在の GitHub Pages は `public: true` です。健康データの外部公開が気になる場合は、GitHub Pages Private 化・Cloudflare Access・Artifact 閲覧運用等への切り替えを検討してください。
 
 ## 回答・講評時の決まり
 

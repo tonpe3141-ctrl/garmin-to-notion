@@ -25,8 +25,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOC_ID = "1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU"
 DEFAULT_SHEET_ID = "1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y"
+DEFAULT_PUBLISHED_URL = "https://tonpe3141-ctrl.github.io/garmin-to-notion/"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_MODELS = ("gemini-3.1-flash-lite-preview", "gemini-3.5-flash", "gemini-3-flash-preview")
+WEEKDAY_NEWS_THEMES = {
+    0: "研究・科学",       # 月
+    1: "トレーニング",     # 火
+    2: "レース・大会",     # 水
+    3: "栄養・回復",       # 木
+    4: "シューズ・ギア",   # 金
+    5: "コラム・人物",     # 土
+    6: "メンタル・戦略",   # 日
+}
 JST = timezone(timedelta(hours=9))
 DOW_JA = ["月", "火", "水", "木", "金", "土", "日"]
 VALID_ZONES = {"E", "S", "M", "T", "R", "rest"}
@@ -324,6 +334,252 @@ def call_gemini_json(api_key: str, model: str, prompt: str) -> dict:
     return json.loads(text)
 
 
+def fetch_published_dashboard_data(published_url: str) -> dict | None:
+    """公開済みダッシュボード HTML から前回 DATA ブロックを取得する（前日評価・蓄積履歴・既出ニュース照合用）。"""
+    try:
+        req = urllib.request.Request(published_url, headers={"User-Agent": "garmin-dashboard-bot/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+        lines = html.splitlines()
+        start = next((i for i, l in enumerate(lines) if l.strip() == '<script id="coach-data">'), -1)
+        if start < 0:
+            return None
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == "</script>"), -1)
+        if end < 0:
+            return None
+        blk = "\n".join(lines[start + 1 : end])
+        if "const DATA = " not in blk:
+            return None
+        js_obj = blk.split("const DATA = ", 1)[1].split(";\n// docs/athlete_profile.md", 1)[0]
+        if js_obj.rstrip().endswith(";"):
+            js_obj = js_obj.rstrip()[:-1]
+        return json.loads(js_obj)
+    except Exception as e:
+        print(f"WARN: 前回公開ページの取得をスキップ ({e})", file=sys.stderr)
+        return None
+
+
+def merge_history_with_prev_evaluations(
+    sheet_history: list[dict], prev_data: dict | None, today_str: str
+) -> list[dict]:
+    """スプレッドシートの生ラン履歴に、前回公開ページに残っている AI 評価済みエントリをマージする。
+    同じ日付・seq なら AI 評価済み（verdict != '—'）を優先し、生データのラップが欠けていれば補う。"""
+    merged: dict[tuple[str, int], dict] = {}
+    for row in sheet_history:
+        d = row.get("d")
+        if not d:
+            continue
+        seq = int(row.get("seq") or 1)
+        merged[(d, seq)] = dict(row)
+
+    if isinstance(prev_data, dict):
+        candidates: list[dict] = []
+        if isinstance(prev_data.get("history"), list):
+            candidates.extend(r for r in prev_data["history"] if isinstance(r, dict))
+        prev_today = prev_data.get("today")
+        if isinstance(prev_today, dict) and prev_today.get("d", prev_today.get("date")):
+            pt_d = prev_today.get("d") or prev_today.get("date")
+            if pt_d != today_str and prev_today.get("verdict") in ("◎", "○", "△", "✕"):
+                stats = prev_today.get("stats") or []
+                km_s = next((s.get("value") for s in stats if isinstance(s, dict) and s.get("label") == "距離"), None)
+                candidates.append(
+                    {
+                        "d": pt_d,
+                        "dow": prev_today.get("dow", ""),
+                        "type": prev_today.get("type", ""),
+                        "verdict": prev_today.get("verdict", "—"),
+                        "verdictLabel": prev_today.get("verdictLabel", ""),
+                        "km": to_num(km_s, 0) or 0,
+                        "headline": prev_today.get("headline", ""),
+                        "points": prev_today.get("points", []),
+                        "stats": stats,
+                        "effect": prev_today.get("effect", "—"),
+                        "laps": prev_today.get("laps", []),
+                    }
+                )
+        for row in candidates:
+            d = row.get("d")
+            if not d or d == today_str:
+                continue
+            verdict = row.get("verdict")
+            if verdict not in ("◎", "○", "△", "✕"):
+                continue
+            seq = int(row.get("seq") or 1)
+            key = (d, seq)
+            base = merged.get(key)
+            if base:
+                new_row = dict(base)
+                new_row.update(row)
+                if not new_row.get("laps") and base.get("laps"):
+                    new_row["laps"] = base["laps"]
+                if not new_row.get("km") and base.get("km"):
+                    new_row["km"] = base["km"]
+                merged[key] = new_row
+            else:
+                merged[key] = dict(row)
+
+    out = list(merged.values())
+    out.sort(key=lambda r: (str(r.get("d", "")), int(r.get("seq") or 1)), reverse=True)
+    return out
+
+
+def fetch_daily_news_grounded(
+    api_key: str, model: str, now_jst: datetime, used_urls: set[str]
+) -> dict | None:
+    """Gemini API + Google Search Grounding で当日の曜日テーマに沿った実在するランニング記事を取得する。"""
+    today_d = now_jst.date()
+    today_str = today_d.strftime("%Y-%m-%d")
+    theme = WEEKDAY_NEWS_THEMES.get(today_d.weekday(), "トレーニング")
+    avoid_txt = "\n".join(f"- {u}" for u in list(used_urls)[:10]) if used_urls else "（なし）"
+
+    prompt = f"""今日は {today_str} です。Google 検索を使って、マラソン・ランニングに関する実在する最新または定番の良質な記事を 1 本選んでください。
+テーマ: {theme}
+言語: 日本語または英語（要約と takeaways は日本語で書く）
+除外する既出URL:
+{avoid_txt}
+
+以下の JSON 形式だけを返してください（説明文やコードフェンスなし）:
+{{
+  "theme": "{theme}",
+  "kind": "ニュース" | "コラム" | "研究",
+  "title": "記事タイトル",
+  "source": "媒体名",
+  "url": "実在する https:// の記事URL（Googleドライブは不可）",
+  "published": "YYYY-MM-DD",
+  "summary": "自分の言葉で2〜3文の要約（40字以上の直接引用は禁止）",
+  "takeaway": "サブエガ（2:50切り）を目指す市民ランナーへの実践ヒント1文"
+}}"""
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"temperature": 0.2},
+    }
+    models_to_try = [model] + [m for m in FALLBACK_MODELS if m != model]
+    for m_name in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={api_key}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            cand = body["candidates"][0]
+            text = cand["content"]["parts"][0]["text"].strip()
+            m_json = re.search(r"\{.*\}", text, flags=re.S)
+            if not m_json:
+                continue
+            item = json.loads(m_json.group(0))
+            u = to_str(item.get("url"))
+            if not re.match(r"^https?://[^\s\"<>]+$", u, flags=re.I) or "docs.google.com" in u:
+                # groundingChunks に URL があれば代替採用
+                chunks = (cand.get("groundingMetadata") or {}).get("groundingChunks") or []
+                for ch in chunks:
+                    wu = ((ch.get("web") or {}).get("uri") or "").strip()
+                    if re.match(r"^https?://", wu, flags=re.I) and "docs.google.com" not in wu:
+                        u = wu
+                        break
+            if not re.match(r"^https?://[^\s\"<>]+$", u, flags=re.I) or "docs.google.com" in u:
+                continue
+            if u in used_urls:
+                continue
+            item["url"] = u
+            if item.get("theme") not in VALID_NEWS_THEMES:
+                item["theme"] = theme
+            if item.get("kind") not in VALID_NEWS_KINDS:
+                item["kind"] = "コラム"
+            print(f"今日の読みものを Google 検索で取得しました ({m_name}): {item.get('title', '')[:40]}")
+            return item
+        except Exception as e:
+            print(f"WARN: news 検索 ({m_name}) スキップ: {e}", file=sys.stderr)
+            continue
+    return None
+
+
+def recompute_week_from_history(data: dict, history_rows: list[dict], now_jst: datetime) -> None:
+    """history_rows と当日データから week（直近7日・前週7日・当月累計）を決定的に再計算する。"""
+    if not history_rows:
+        return
+    today_d = now_jst.date()
+    today_str = today_d.strftime("%Y-%m-%d")
+    ym_prefix = today_d.strftime("%Y-%m-")
+
+    km_by_date: dict[str, float] = {}
+    hr_by_date: dict[str, list[float]] = {}
+    type_by_date: dict[str, str] = {}
+
+    for r in history_rows:
+        d = r.get("d")
+        if not d:
+            continue
+        km = float(to_num(r.get("km"), 0) or 0)
+        if km > 0:
+            km_by_date[d] = round(km_by_date.get(d, 0.0) + km, 2)
+        hr = to_num(r.get("hr"))
+        if hr is not None:
+            hr_by_date.setdefault(d, []).append(float(hr))
+        t_str = to_str(r.get("type"))
+        if d not in type_by_date and t_str:
+            type_by_date[d] = t_str
+
+    # 今日のラン（fresh かつ stats に距離がある場合）を反映
+    today_obj = data.get("today") or {}
+    if today_obj.get("type") != "休養日":
+        t_stats = today_obj.get("stats") or []
+        t_km = next((to_num(s.get("value")) for s in t_stats if isinstance(s, dict) and s.get("label") == "距離"), None)
+        if t_km and t_km > 0:
+            km_by_date[today_str] = round(float(t_km), 2)
+        t_hr = next((to_num(s.get("value")) for s in t_stats if isinstance(s, dict) and s.get("label") == "平均心拍"), None)
+        if t_hr is not None:
+            hr_by_date[today_str] = [float(t_hr)]
+        type_by_date[today_str] = to_str(today_obj.get("type"), "E")
+
+    def infer_zone(t_str: str, km_val: float) -> str:
+        if km_val <= 0:
+            return "rest"
+        if "ステディ" in t_str:
+            return "S"
+        if any(k in t_str for k in ("閾値", "Tペース", "（T）", "テンポ")):
+            return "T"
+        if any(k in t_str for k in ("インターバル", "レペ", "Rペース")):
+            return "R"
+        if any(k in t_str for k in ("Mペース", "マラソン")):
+            return "M"
+        return "E"
+
+    wk = data.setdefault("week", {})
+    last7_dates = [today_d - timedelta(days=i) for i in range(6, -1, -1)]
+    prev7_dates = [today_d - timedelta(days=i) for i in range(13, 6, -1)]
+
+    days_out = []
+    total_km = 0.0
+    runs = 0
+    for dt in last7_dates:
+        ds = dt.strftime("%Y-%m-%d")
+        km = round(km_by_date.get(ds, 0.0), 2)
+        hrs = hr_by_date.get(ds, [])
+        hr_avg = int(round(sum(hrs) / len(hrs))) if hrs else None
+        z = infer_zone(type_by_date.get(ds, ""), km)
+        days_out.append({"d": fmt_md(dt), "dow": DOW_JA[dt.weekday()], "km": km, "hr": hr_avg, "type": z})
+        total_km += km
+        if km > 0:
+            runs += 1
+
+    prev_km = sum(km_by_date.get(dt.strftime("%Y-%m-%d"), 0.0) for dt in prev7_dates)
+    month_km = sum(v for k, v in km_by_date.items() if k.startswith(ym_prefix) and k <= today_str)
+
+    wk["days"] = days_out
+    wk["label"] = f"{fmt_md(last7_dates[0])}({DOW_JA[last7_dates[0].weekday()]}) 〜 {fmt_md(last7_dates[-1])}({DOW_JA[last7_dates[-1].weekday()]})　直近7日"
+    wk["totalKm"] = round(total_km, 2)
+    wk["runs"] = runs
+    wk["prevKm"] = round(prev_km, 2)
+    wk["monthKm"] = round(month_km, 2)
+    wk["monthDayCount"] = int(today_d.day)
+
+
 def normalize_data(data: dict, now_jst: datetime, doc_id: str) -> dict:
     """scripts/check_dashboard.js の全エラー条件を決定的に満たすよう整形する。"""
     today_d = now_jst.date()
@@ -413,9 +669,10 @@ def normalize_data(data: dict, now_jst: datetime, doc_id: str) -> dict:
     elif today["type"] == "休養日" or verdict == "—":
         today["type"] = "休養日"
         verdict = "—"
-        today["verdictLabel"] = to_str(today.get("verdictLabel"), "休養日")
+        raw_lbl = to_str(today.get("verdictLabel"), "休養日")
+        today["verdictLabel"] = "休養日" if raw_lbl in ("", "データ未更新") else raw_lbl
     today["verdict"] = verdict
-    today["verdictLabel"] = to_str(today.get("verdictLabel"), "データ未更新")
+    today["verdictLabel"] = to_str(today.get("verdictLabel"), "休養日" if meta["sourceFresh"] else "データ未更新")
     today["headline"] = to_str(today.get("headline"), f"最終更新は {meta['sourceUpdatedAt']} です。")
 
     plan = today.get("plan")
@@ -678,7 +935,13 @@ def normalize_data(data: dict, now_jst: datetime, doc_id: str) -> dict:
     return data
 
 
-def build_prompt(now_jst: datetime, doc_text: str, profile_text: str, doc_id: str) -> str:
+def build_prompt(
+    now_jst: datetime,
+    doc_text: str,
+    profile_text: str,
+    doc_id: str,
+    prev_summary: str = "",
+) -> str:
     today_d = now_jst.date()
     today_str = today_d.strftime("%Y-%m-%d")
     dow_ja = DOW_JA[today_d.weekday()]
@@ -689,6 +952,7 @@ def build_prompt(now_jst: datetime, doc_text: str, profile_text: str, doc_id: st
 
     last7_labels = ", ".join(f"{fmt_md(today_d - timedelta(days=i))}({DOW_JA[(today_d - timedelta(days=i)).weekday()]})" for i in range(6, -1, -1))
     next7_labels = ", ".join(f"{fmt_md(today_d + timedelta(days=i))}({DOW_JA[(today_d + timedelta(days=i)).weekday()]})" for i in range(1, 8))
+    prev_block = f"\n=== 前日のコーチ評価・予定（引き継ぎ参考） ===\n{prev_summary}\n" if prev_summary else ""
 
     return f"""あなたは専属ランニングコーチです。以下の「athlete_profile.md」と「Garmin Running Log」だけを使い、
 dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オブジェクトを1つだけ返してください。
@@ -697,9 +961,10 @@ dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オ
 - ログに無い数字は絶対に作らない・推測しない。欠測や途中値は null にする。
 - ログ先頭の「最終更新: YYYY-MM-DD HH:MM JST」が今日（{today_str}）でなければ、
   `meta.sourceFresh` を `false` にし、`today.type` を `"休養日"`、`today.verdict` を `"—"`、`today.verdictLabel` を `"データ未更新"`、`today.stats` と `today.laps` を空配列 `[]` にし、`issues` の先頭にデータ鮮度の注意を書く。
+- ログが今日（{today_str}）更新されていて今日は走っていない場合は、`meta.sourceFresh` を `true`、`today.type` を `"休養日"`、`today.verdict` を `"—"`、`today.verdictLabel` を `"休養日"` とする（`"データ未更新"` は絶対に使わない）。
 - `today.points` は 3〜5 個作り、good 以外の項目には `action`（日付 M/D を含む次の行動1文）を書く。
 - `health.days` と `week.days` は今日を末尾にした昇順7日（{last7_labels}）にする。当日（{fmt_md(today_d)}）の `bbLow` / `stress` / `steps` は必ず `null`。
-- `weekPlan.days` は明日から連続7日（{next7_labels}）にし、Phase の規定に沿って組む。
+- `weekPlan.days` は明日から連続7日（{next7_labels}）にし、Phase の規定に沿って組む（質練習の本数下限・休養日上限を守る。落とす場合は理由を `aim` と `issues` に明記）。
 - `state` は axes / stats / summary すべて `good/warn/crit`（stats/summaryは `ok/warn/crit`）を使い、`bad` は使わない。
 - `health.summary` の「安静時心拍」「平均ストレス」には `"lowerIsBetter": true` を付ける。
 - `news.theme` は `研究・科学 / トレーニング / レース・大会 / 栄養・回復 / シューズ・ギア / コラム・人物 / メンタル・戦略` のいずれか、`news.kind` は `ニュース / コラム / 研究` のいずれか。
@@ -711,14 +976,14 @@ dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オ
 
 【出力 JSON スキーマ】
 {{
-  "meta": {{ "generatedAt": "{gen_at}", "sourceUpdatedAt": "ログ先頭の最終更新日時", "sourceFresh": false }},
+  "meta": {{ "generatedAt": "{gen_at}", "sourceUpdatedAt": "ログ先頭の最終更新日時", "sourceFresh": true }},
   "news": {{ "theme": "トレーニング", "kind": "コラム", "title": "...", "source": "...", "url": "https://docs.google.com/document/d/{doc_id}/edit", "published": "{today_str}", "summary": "...", "takeaway": "..." }},
   "race": {{ "name": "...", "date": "YYYY-MM-DD", "goal": "...", "pace": "...", "daysLeft": 0 }},
   "tuneup": {{ "name": "...", "date": "YYYY-MM-DD", "daysLeft": 0 }},
   "phase": {{ "name": "...", "window": "...", "policy": "...", "weeklyTarget": "..." }},
   "today": {{
     "date": "{today_str}", "dow": "{dow_ja}", "type": "休養日",
-    "verdict": "—", "verdictLabel": "データ未更新",
+    "verdict": "—", "verdictLabel": "休養日",
     "plan": {{ "title": "...", "km": 0 }},
     "headline": "...",
     "points": [ {{ "tone": "good|bad|note", "label": "...", "text": "...", "action": "..." }} ],
@@ -755,12 +1020,12 @@ dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オ
     "read": "..."
   }}
 }}
-
-=== athlete_profile.md ===
-{profile_text[:12000]}
+{prev_block}
+=== athlete_profile.md（全文） ===
+{profile_text}
 
 === Garmin Running Log (Document) ===
-{doc_text[:28000]}
+{doc_text[:45000]}
 """
 
 
@@ -769,6 +1034,7 @@ def main() -> int:
     sa_json = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     doc_id = os.environ.get("DRIVE_LOG_DOC_ID", DEFAULT_DOC_ID).strip() or DEFAULT_DOC_ID
     sheet_id = os.environ.get("DRIVE_SHEET_ID", DEFAULT_SHEET_ID).strip() or DEFAULT_SHEET_ID
+    published_url = os.environ.get("PUBLISHED_DASHBOARD_URL", DEFAULT_PUBLISHED_URL).strip() or DEFAULT_PUBLISHED_URL
     model = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
     if not api_key:
@@ -779,24 +1045,53 @@ def main() -> int:
         return 1
 
     now_jst = datetime.now(JST)
+    today_str = now_jst.date().strftime("%Y-%m-%d")
     profile_path = ROOT / "docs" / "athlete_profile.md"
     profile_text = profile_path.read_text(encoding="utf-8")
 
     print(f"Google ドライブからログを取得中 ({doc_id})...")
     doc_text = read_drive_doc_text(doc_id, sa_json)
 
+    prev_data = fetch_published_dashboard_data(published_url)
+    prev_summary = ""
+    used_urls: set[str] = set()
+    if isinstance(prev_data, dict):
+        pt = prev_data.get("today") or {}
+        pm = prev_data.get("tomorrow") or {}
+        prev_summary = (
+            f"前回日付: {pt.get('date')} / 種別: {pt.get('type')} / 判定: {pt.get('verdict')} ({pt.get('verdictLabel')})\n"
+            f"前回見出し: {pt.get('headline')}\n"
+            f"前回提示していた翌日メニュー: {pm.get('date')} {pm.get('title')} — {pm.get('headline')}"
+        )
+        pn = prev_data.get("news") or {}
+        if isinstance(pn.get("url"), str) and pn["url"].startswith("http"):
+            used_urls.add(pn["url"])
+        for h in (prev_data.get("history") or []):
+            if isinstance(h, dict) and isinstance(h.get("news"), dict):
+                nu = h["news"].get("u")
+                if isinstance(nu, str) and nu.startswith("http"):
+                    used_urls.add(nu)
+
     history_rows: list[dict] = []
     if sheet_id:
         print(f"Google スプレッドシートから過去履歴を取得中 ({sheet_id})...")
         try:
             history_rows = read_sheet_history(sheet_id, sa_json)
-            print(f"過去履歴 {len(history_rows)} 件を取得しました。")
+            history_rows = merge_history_with_prev_evaluations(history_rows, prev_data, today_str)
+            print(f"過去履歴 {len(history_rows)} 件を取得・統合しました。")
         except Exception as e:
             print(f"WARN: 過去履歴の取得に失敗しましたが続行します ({e})", file=sys.stderr)
 
     print(f"Gemini API ({model}) で日次データを生成中...")
-    data = call_gemini_json(api_key, model, build_prompt(now_jst, doc_text, profile_text, doc_id))
+    data = call_gemini_json(api_key, model, build_prompt(now_jst, doc_text, profile_text, doc_id, prev_summary))
+
+    # 実在ニュース記事を Google 検索グラウンディングで取得（失敗時は Gemini 生成分を維持）
+    grounded_news = fetch_daily_news_grounded(api_key, model, now_jst, used_urls)
+    if grounded_news:
+        data["news"] = grounded_news
+
     data = normalize_data(data, now_jst, doc_id)
+    recompute_week_from_history(data, history_rows, now_jst)
     if history_rows:
         data["history"] = history_rows
 
