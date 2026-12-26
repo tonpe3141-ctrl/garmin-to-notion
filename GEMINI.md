@@ -13,19 +13,20 @@
 | 4週より前の全活動・日次の健康データ・週次推移 | Google ドライブ「Garmin Running Log」スプレッドシート (`1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y`) |
 | 公開ダッシュボード（固定 URL） | `https://tonpe3141-ctrl.github.io/garmin-to-notion/` |
 
-## 自動実行スケジュール（Mac が閉じていても稼働）
+## 自動実行スケジュール（Mac が閉じていても稼働・サブスク枠）
 
-1. **Garmin データ同期（`Running Log`）**: `.github/workflows/sync_garmin_to_notion.yml`
-   - GitHub Actions 予約実行: `8:23 / 9:23 / 10:23 / 11:23 JST`（最初に成功した 1 回のみ取得し、Google ドライブを更新）
-2. **ダッシュボード生成・公開（`Publish Dashboard`）**: `.github/workflows/publish_dashboard.yml`
-   - 連動実行: `Running Log` 完了時に自動起動
-   - 定時予備: 毎日 `12:17 JST`（`03:17 UTC`、`:00` の混雑を回避）
-   - 処理内容（`scripts/generate_daily_dashboard.py`）:
-     - Google ドライブ（ドキュメント＋スプレッドシート）と前回公開ページのデータを取得
-     - `docs/athlete_profile.md` **全文** を渡して Gemini API（`gemini-3.5-flash-lite`、混雑・タイムアウト時はフォールバックモデルへ自動切替）で日次講評・翌日メニュー・7日予定を生成
-     - Google Search Grounding で曜日テーマに沿った実在するランニング記事を `news` として取得
-     - 過去のラン履歴（スプレッドシート生データ＋前回までの AI 評価済みエントリ）を `DATA.history` に統合し、`week`（直近7日・前週・当月累計）を機械的に再計算
-     - `scripts/splice_dashboard.js` で原本 `dashboard/index.html` に差し込み、`scripts/check_dashboard.js` 検証通過後に GitHub Pages へデプロイ
+1. **Garmin 同期キック（Antigravity Cloud Automations）**:
+   - 毎朝 `8:12 / 10:12 JST` に自動起動し、`gh workflow run sync_garmin_to_notion.yml -f skip_if_done=true` を実行
+   - GitHub Actions（`.github/workflows/sync_garmin_to_notion.yml`）の予約実行（`8:23 / 9:23 / 10:23 / 11:23 JST`）も予備として稼働（最初に成功した 1 回のみ Garmin から取得し、Google ドライブを更新）
+2. **日次ランニングコーチ分析・公開（Antigravity Cloud Automations）**:
+   - 毎日 `12:00 JST` に **Google AI サブスク枠（`GEMINI_API_KEY` 不要）** で自動起動
+   - 処理内容（`scripts/antigravity_publish.py`）:
+     - `gdocs` / `gsheets` プラグインで Google ドライブ（ドキュメント＋スプレッドシート）を取得し、前回公開データと統合・事前集計（`prepare`）
+     - `docs/athlete_profile.md` と `docs/claude_project_running_instructions.md` を参照して日次講評・翌日メニュー・7日予定を生成
+     - Web 検索で曜日テーマに沿った実在するランニング記事を `news` として取得（見つからない日は `null`）
+     - `scripts/splice_dashboard.js`（＋`check_dashboard.js` 検証）と `scripts/export_widget_data.js --json` で `index.html` と `widget.json` を生成し、`gh-pages` ブランチへ push（`publish --push`）
+3. **GitHub Pages デプロイ（`Publish Dashboard`）**: `.github/workflows/publish_dashboard.yml`
+   - `gh-pages` ブランチへの push をトリガーに `https://tonpe3141-ctrl.github.io/garmin-to-notion/` へ自動デプロイ（API キー不要）
 
 ## 体感メモ・プライバシーの補足
 
