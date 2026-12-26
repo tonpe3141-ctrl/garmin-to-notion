@@ -1622,7 +1622,17 @@ footer {
     try {
       const use = window.claude && window.claude.use;
       const db = use ? await window.claude.use("db") : null;
-      if (!db) { histState = "off"; notesState = "off"; paintAsync(); return; }
+      if (!db) {
+        if (Array.isArray(D.history) && D.history.length) {
+          histRows = D.history.filter(h => !isNote(h));
+          histState = "ready";
+        } else {
+          histState = "off";
+        }
+        notesState = "off";
+        paintAsync();
+        return;
+      }
       dbRef = db;
       const snap = await db.collection("runs").orderBy("d", "desc").limit(HIST_DAYS).get();
       const rows = snap.docs.map(x => x.data()).filter(Boolean);

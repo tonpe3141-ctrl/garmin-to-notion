@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOC_ID = "1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU"
+DEFAULT_SHEET_ID = "1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 JST = timezone(timedelta(hours=9))
 DOW_JA = ["月", "火", "水", "木", "金", "土", "日"]
@@ -91,6 +92,180 @@ def read_drive_doc_text(doc_id: str, sa_json_str: str) -> str:
     drive = build("drive", "v3", credentials=creds, cache_discovery=False)
     data = drive.files().export(fileId=doc_id, mimeType="text/plain").execute()
     return data.decode("utf-8", errors="replace")
+
+
+def parse_sheet_laps(raw_laps: str) -> str:
+    """スプレッドシートのラップ文字列を `秒:心拍,...` のコンパクト形式に変換する。"""
+    if not raw_laps:
+        return ""
+    out = []
+    for line in str(raw_laps).splitlines():
+        m = re.search(r"(\d+):(\d+)\s*/km(?:\s+HR:(\d+))?", line)
+        if not m:
+            continue
+        sec = int(m.group(1)) * 60 + int(m.group(2))
+        if sec <= 0:
+            continue
+        hr = m.group(3) or ""
+        out.append(f"{sec}:{hr}")
+    return ",".join(out)
+
+
+def read_sheet_history(sheet_id: str, sa_json_str: str) -> list[dict]:
+    """Google スプレッドシート（Garmin Running Log）から過去のランニング履歴を取得し、
+    dashboard/index.html の histRows 互換配列を返す。"""
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+
+    info = json.loads(sa_json_str)
+    creds = service_account.Credentials.from_service_account_info(
+        info, scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"]
+    )
+    sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+
+    # Daily Health から日別の VO2max / フル予測を引けるようにする
+    health_by_date: dict[str, dict] = {}
+    try:
+        dh_res = (
+            sheets.spreadsheets()
+            .values()
+            .get(spreadsheetId=sheet_id, range="'Daily Health'!A1:Z2000")
+            .execute()
+        )
+        dh_rows = dh_res.get("values", [])
+        if dh_rows:
+            dh_head = {str(h).strip(): idx for idx, h in enumerate(dh_rows[0])}
+            i_d = dh_head.get("日付", 0)
+            i_vo2 = dh_head.get("VO2max")
+            i_full = dh_head.get("フル予測")
+            for r in dh_rows[1:]:
+                if i_d >= len(r):
+                    continue
+                d_str = str(r[i_d]).strip()[:10]
+                if not parse_iso_date(d_str):
+                    continue
+                entry: dict = {}
+                if i_vo2 is not None and i_vo2 < len(r):
+                    v = to_num(r[i_vo2])
+                    if v is not None:
+                        entry["vo2"] = v
+                if i_full is not None and i_full < len(r):
+                    p = str(r[i_full]).strip()
+                    if p:
+                        entry["pred"] = p
+                if entry:
+                    health_by_date[d_str] = entry
+    except Exception as e:
+        print(f"WARN: Daily Health の取得をスキップ ({e})", file=sys.stderr)
+
+    # シート1（個別ラン記録）を取得
+    run_res = (
+        sheets.spreadsheets()
+        .values()
+        .get(spreadsheetId=sheet_id, range="'シート1'!A1:Z2000")
+        .execute()
+    )
+    rows = run_res.get("values", [])
+    if len(rows) < 2:
+        return []
+
+    head = {str(h).strip(): idx for idx, h in enumerate(rows[0])}
+
+    def cell(r: list, key: str, default: str = "") -> str:
+        idx = head.get(key)
+        if idx is None or idx >= len(r):
+            return default
+        return str(r[idx]).strip()
+
+    # 日付・時刻昇順にして同日複数本の seq を振る
+    parsed_items = []
+    for r in rows[1:]:
+        raw_dt = cell(r, "日付")
+        d_str = raw_dt[:10]
+        dt_obj = parse_iso_date(d_str)
+        if not dt_obj:
+            continue
+        km_val = to_num(cell(r, "距離 (km)"))
+        if km_val is None or km_val <= 0:
+            continue
+        parsed_items.append((raw_dt, dt_obj, r))
+
+    parsed_items.sort(key=lambda x: x[0])
+
+    seq_counter: dict[str, int] = {}
+    history: list[dict] = []
+    for _raw_dt, dt_obj, r in parsed_items:
+        d_str = dt_obj.strftime("%Y-%m-%d")
+        seq = seq_counter.get(d_str, 0) + 1
+        seq_counter[d_str] = seq
+
+        km_val = round(float(to_num(cell(r, "距離 (km)"), 0) or 0), 2)
+        pace_raw = cell(r, "平均ペース")
+        pace_short = pace_raw.replace("/km", "").strip()
+        hr_val = to_num(cell(r, "平均心拍"))
+        hr_max = to_num(cell(r, "最大心拍"))
+        cad_val = to_num(cell(r, "ピッチ"))
+        cal_val = to_num(cell(r, "カロリー"))
+        te_aer = cell(r, "有酸素TE")
+        te_ana = cell(r, "無酸素TE")
+        act_name = cell(r, "アクティビティ名") or cell(r, "詳細種目") or "ランニング"
+        run_type = cell(r, "詳細種目") or cell(r, "種目") or "ランニング"
+
+        stats = [
+            {"label": "距離", "value": f"{km_val:.2f} km", "state": "ok", "sub": ""},
+        ]
+        if pace_raw:
+            stats.append({"label": "平均ペース", "value": pace_raw, "state": "ok", "sub": ""})
+        if hr_val is not None:
+            stats.append({"label": "平均心拍", "value": f"{int(round(hr_val))} bpm", "state": "ok", "sub": ""})
+        if hr_max is not None:
+            stats.append({"label": "最大心拍", "value": f"{int(round(hr_max))} bpm", "state": "ok", "sub": ""})
+        if cad_val is not None:
+            stats.append({"label": "ピッチ", "value": f"{int(round(cad_val))} spm", "state": "ok", "sub": ""})
+        if cal_val is not None:
+            stats.append({"label": "消費カロリー", "value": f"{int(round(cal_val))} kcal", "state": "ok", "sub": ""})
+
+        effect_parts = []
+        if te_aer:
+            effect_parts.append(f"有酸素TE {te_aer}")
+        if te_ana:
+            effect_parts.append(f"無酸素TE {te_ana}")
+        effect = " / ".join(effect_parts) if effect_parts else "—"
+
+        headline_bits = [f"{km_val:.2f} km"]
+        if pace_raw:
+            headline_bits.append(pace_raw)
+        if hr_val is not None:
+            headline_bits.append(f"平均心拍 {int(round(hr_val))} bpm")
+        headline = f"{act_name}（{' / '.join(headline_bits)}）"
+
+        doc: dict = {
+            "d": d_str,
+            "dow": DOW_JA[dt_obj.weekday()],
+            "type": run_type,
+            "verdict": "—",
+            "verdictLabel": "Garmin",
+            "km": km_val,
+            "pace": pace_short or pace_raw,
+            "hr": int(round(hr_val)) if hr_val is not None else None,
+            "headline": headline,
+            "points": [],
+            "stats": stats,
+            "effect": effect,
+            "laps": parse_sheet_laps(cell(r, "ラップ")),
+        }
+        if seq > 1:
+            doc["seq"] = seq
+        if seq == 1 and d_str in health_by_date:
+            if "pred" in health_by_date[d_str]:
+                doc["pred"] = health_by_date[d_str]["pred"]
+            if "vo2" in health_by_date[d_str]:
+                doc["vo2"] = health_by_date[d_str]["vo2"]
+        history.append(doc)
+
+    # 新しい順にして返す（dashboard の orderBy("d", "desc") と同様）
+    history.reverse()
+    return history
 
 
 def call_gemini_json(api_key: str, model: str, prompt: str) -> dict:
@@ -566,6 +741,7 @@ def main() -> int:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     sa_json = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     doc_id = os.environ.get("DRIVE_LOG_DOC_ID", DEFAULT_DOC_ID).strip() or DEFAULT_DOC_ID
+    sheet_id = os.environ.get("DRIVE_SHEET_ID", DEFAULT_SHEET_ID).strip() or DEFAULT_SHEET_ID
     model = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
     if not api_key:
@@ -582,9 +758,20 @@ def main() -> int:
     print(f"Google ドライブからログを取得中 ({doc_id})...")
     doc_text = read_drive_doc_text(doc_id, sa_json)
 
+    history_rows: list[dict] = []
+    if sheet_id:
+        print(f"Google スプレッドシートから過去履歴を取得中 ({sheet_id})...")
+        try:
+            history_rows = read_sheet_history(sheet_id, sa_json)
+            print(f"過去履歴 {len(history_rows)} 件を取得しました。")
+        except Exception as e:
+            print(f"WARN: 過去履歴の取得に失敗しましたが続行します ({e})", file=sys.stderr)
+
     print(f"Gemini API ({model}) で日次データを生成中...")
     data = call_gemini_json(api_key, model, build_prompt(now_jst, doc_text, profile_text, doc_id))
     data = normalize_data(data, now_jst, doc_id)
+    if history_rows:
+        data["history"] = history_rows
 
     tmp_data = Path("/tmp/data_block.js")
     tmp_data.write_text(
