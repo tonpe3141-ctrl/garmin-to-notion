@@ -257,6 +257,9 @@ def push_gh_pages(public_dir: Path, today_str: str) -> None:
         run_cmd(["git", "push", "origin", "HEAD:gh-pages"], cwd=work, capture=True)
         print(f"gh-pages ブランチへ push 完了 ({today_str})")
 
+    run_cmd(["gh", "workflow", "run", "publish_dashboard.yml", "--ref", "main"], cwd=ROOT, capture=True)
+    print("Publish Dashboard ワークフローを起動しました。")
+
 
 def cmd_publish(args: argparse.Namespace) -> int:
     now_jst = datetime.now(g.JST)
