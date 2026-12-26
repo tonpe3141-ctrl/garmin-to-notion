@@ -1,17 +1,12 @@
 name: Publish Dashboard
 
 on:
-  workflow_run:
-    workflows: ["Running Log"]
-    types: [completed]
-  schedule:
-    # 毎日 12:17 JST（03:17 UTC）に予備として実行（:00 の混雑を避ける）
-    - cron: '17 3 * * *'
+  push:
+    branches: [gh-pages]
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: read
   pages: write
   id-token: write
 
@@ -20,95 +15,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
-    # 重複実行を防ぎ Gemini API 枠を節約する:
-    # - workflow_dispatch: 常に実行
-    # - workflow_run (Running Log): sync ジョブが実際に成功した回だけ実行（check でスキップされた回は無視）
-    # - schedule (12:17 JST 予備): 今日（JST）すでに Publish Dashboard が成功していればスキップ
+  deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      run: ${{ steps.decide.outputs.run }}
-    steps:
-      - id: decide
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "手動実行のためビルドを実行します"
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ "${{ github.event_name }}" = "workflow_run" ]; then
-            run_id="${{ github.event.workflow_run.id }}"
-            sync_conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
-              --jq '.jobs[] | select(.name == "sync") | .conclusion' | head -n 1 || echo "")
-            echo "トリガー元 Running Log (run_id=${run_id}) の sync ジョブ結果: ${sync_conclusion:-none}"
-            if [ "${sync_conclusion}" = "success" ]; then
-              echo "sync が成功したためダッシュボードを更新します"
-              echo "run=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "sync が未実行（スキップまたは失敗）のためダッシュボード更新をスキップします"
-              echo "run=false" >> "$GITHUB_OUTPUT"
-            fi
-            exit 0
-          fi
-
-          # schedule（予備実行）: 今日（JST）すでに Publish Dashboard が成功していればスキップ
-          since=$(date -u -d "$(TZ=Asia/Tokyo date +%F) 00:00 +0900" +%FT%TZ)
-          n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/publish_dashboard.yml/runs?status=success&created=%3E%3D${since}&per_page=20" \
-                --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID})] | length" || echo 0)
-          if [ "${n:-0}" -gt 0 ]; then
-            echo "今日（JST）はすでに ${n} 回 Publish Dashboard が成功しているため予備実行をスキップします（${since} 以降）"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "今日（JST）はまだ成功していないため予備実行を行います"
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  build-and-deploy:
-    needs: check
-    if: needs.check.outputs.run == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install Google API client
-        run: pip install --quiet google-api-python-client google-auth
-
-      - name: Build dashboard/index.html with Gemini
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          DRIVE_LOG_DOC_ID: '1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU'
-          DRIVE_SHEET_ID: '1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y'
-          PUBLISHED_DASHBOARD_URL: 'https://tonpe3141-ctrl.github.io/garmin-to-notion/'
-        run: python scripts/generate_daily_dashboard.py
-
-      - name: Export iPhone widget JSON
-        run: node scripts/export_widget_data.js public/index.html public/widget.json --json
+          ref: gh-pages
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./public
+          path: .
 
       - name: Deploy to GitHub Pages
         id: deployment
