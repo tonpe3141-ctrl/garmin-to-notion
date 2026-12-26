@@ -7,8 +7,8 @@
 // 対応サイズ: ホーム画面 小 / 中 / 大、ロック画面 長方形 / 円形 / インライン
 // セットアップ手順: widget/README.md
 
-const DASHBOARD_URL = "https://tonpe3141-ctrl.github.io/garmin-to-notion/";
-const WIDGET_JSON_URL = "https://tonpe3141-ctrl.github.io/garmin-to-notion/widget.json";
+const DASHBOARD_URL = "https://tonpe3141-ctrl.github.io/ai-running-coach/";
+const WIDGET_JSON_URL = "https://tonpe3141-ctrl.github.io/ai-running-coach/widget.json";
 const CACHE_FILE = "sub3coach_widget_cache.json";
 
 // ダッシュボードと同じ配色（dashboard/index.html の :root。ゾーン色は --z-e / --z-s / --z-m / --z-t / --z-r）
