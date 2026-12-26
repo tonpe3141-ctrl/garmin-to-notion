@@ -6,7 +6,7 @@ garth の標準 login() が 429 レート制限でブロックされる場合に
 cloudscraper が CloudFlare を回避しながら旧 SSO エンドポイントを叩く。
 
 使い方:
-  cd ~/Projects/garmin-to-notion
+  cd ~/Projects/ai-running-coach
   source .env
   .venv/bin/python3 scripts/refresh_garth_tokens.py
 

@@ -3,7 +3,7 @@ Chrome から Garmin Connect の Cookie を自動取得するスクリプト。
 手動操作不要。Chrome が開いていても動作する。
 
 使い方:
-  cd ~/Projects/garmin-to-notion
+  cd ~/Projects/ai-running-coach
   .venv/bin/python3 scripts/extract_garmin_cookies.py
 """
 import sys
