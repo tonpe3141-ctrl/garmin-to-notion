@@ -1,16 +1,14 @@
 // サブ3コーチ — iPhone ウィジェット（Scriptable 用）
 //
 // 直近のランと次のランを、ダッシュボードを開かずにホーム画面・ロック画面で見るためのウィジェット。
-// データは Notion の「📱 ウィジェット用データ」ページにある JSON コードブロックを読む。
-// その JSON は毎日 12:00 JST に Claude Routine が書き換える（docs/daily_coach_routine.md の STEP 6.8、
-// 中身を作るのは scripts/export_widget_data.js）。
+// データは GitHub Pages 上の widget.json を直接読む（Publish Dashboard ワークフローが
+// scripts/export_widget_data.js で毎日自動出力する）。トークン設定は不要。
 //
 // 対応サイズ: ホーム画面 小 / 中 / 大、ロック画面 長方形 / 円形 / インライン
 // セットアップ手順: widget/README.md
 
-const PAGE_ID = "3e5862c3def7815ca6dac05c5b756c20";
-const DASHBOARD_URL = "https://claude.ai/code/artifact/eedcbce5-cbe3-45f2-8181-4fffcd8b79c4";
-const TOKEN_KEY = "sub3coach_notion_token";
+const DASHBOARD_URL = "https://tonpe3141-ctrl.github.io/garmin-to-notion/";
+const WIDGET_JSON_URL = "https://tonpe3141-ctrl.github.io/garmin-to-notion/widget.json";
 const CACHE_FILE = "sub3coach_widget_cache.json";
 
 // ダッシュボードと同じ配色（dashboard/index.html の :root。ゾーン色は --z-e / --z-s / --z-m / --z-t / --z-r）
@@ -52,43 +50,14 @@ function dayLabel(p, today) {
 }
 
 // ---------- データ取得 ----------
-async function getToken() {
-  if (Keychain.contains(TOKEN_KEY)) return Keychain.get(TOKEN_KEY);
-  if (config.runsInWidget) return null;
-  return await askToken();
-}
-
-async function askToken() {
-  const a = new Alert();
-  a.title = "Notion トークン";
-  a.message = "Notion の内部インテグレーションのシークレット（ntn_ で始まる文字列）を貼り付けてください。iPhone のキーチェーンにだけ保存されます。";
-  a.addSecureTextField("ntn_...", "");
-  a.addAction("保存");
-  a.addCancelAction("キャンセル");
-  if (await a.presentAlert() === -1) return null;
-  const t = a.textFieldValue(0).trim();
-  if (!t) return null;
-  Keychain.set(TOKEN_KEY, t);
-  return t;
-}
-
-async function fetchData(token) {
-  const req = new Request(`https://api.notion.com/v1/blocks/${PAGE_ID}/children?page_size=100`);
-  req.headers = { "Authorization": `Bearer ${token}`, "Notion-Version": "2022-06-28" };
+async function fetchData() {
+  const req = new Request(`${WIDGET_JSON_URL}?t=${Date.now()}`);
   req.timeoutInterval = 15;
-  const res = await req.loadJSON();
+  const data = await req.loadJSON();
   const status = req.response && req.response.statusCode;
-  if (status !== 200) {
-    const hint = status === 401 ? "トークンが無効です"
-      : status === 404 ? "ページにインテグレーションが接続されていません"
-      : `Notion API ${status}`;
-    throw new Error(hint);
-  }
-  const code = (res.results || []).find(b => b.type === "code");
-  if (!code) throw new Error("JSON ブロックが見つかりません");
-  // 長いコードブロックは rich_text が複数に分割されて返るので連結する
-  const text = code.code.rich_text.map(r => r.plain_text).join("");
-  return JSON.parse(text);
+  if (status !== 200) throw new Error(`HTTP ${status || "error"}`);
+  if (!data || typeof data !== "object") throw new Error("widget.json の形式が不正です");
+  return data;
 }
 
 const fm = FileManager.local();
@@ -97,10 +66,8 @@ const saveCache = (d) => fm.writeString(cachePath, JSON.stringify(d));
 const loadCache = () => fm.fileExists(cachePath) ? JSON.parse(fm.readString(cachePath)) : null;
 
 async function load() {
-  const token = await getToken();
-  if (!token) return { data: loadCache(), error: "アプリで一度実行してトークンを設定してください" };
   try {
-    const data = await fetchData(token);
+    const data = await fetchData();
     saveCache(data);
     return { data, error: null };
   } catch (e) {
@@ -421,16 +388,13 @@ async function build(family) {
 if (config.runsInWidget) {
   Script.setWidget(await build(config.widgetFamily));
 } else {
-  // アプリ内で実行したときはプレビューとトークン再設定のメニューを出す
+  // アプリ内で実行したときはプレビューメニューを出す
   const m = new Alert();
   m.title = "サブ3コーチ ウィジェット";
-  ["プレビュー（中）", "プレビュー（小）", "プレビュー（大）", "トークンを設定し直す"].forEach(x => m.addAction(x));
+  ["プレビュー（中）", "プレビュー（小）", "プレビュー（大）"].forEach(x => m.addAction(x));
   m.addCancelAction("閉じる");
   const i = await m.presentSheet();
-  if (i === 3) {
-    if (Keychain.contains(TOKEN_KEY)) Keychain.remove(TOKEN_KEY);
-    await askToken();
-  } else if (i >= 0) {
+  if (i >= 0) {
     const fam = ["medium", "small", "large"][i];
     const w = await build(fam);
     await (fam === "small" ? w.presentSmall() : fam === "large" ? w.presentLarge() : w.presentMedium());

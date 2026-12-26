@@ -3527,14 +3527,14 @@ footer {
         <textarea class="memo-txt" data-memo-text="memo" maxlength="300" placeholder="例: ジェル 45分ごとに4本。30km から太もも裏が張った">${esc(n.memo || "")}</textarea></div>
       <div class="memo-foot">
         <button type="button" class="memo-save" data-memo-save="1" ${can && !memoBusy ? "" : "disabled"}>保存</button>
-        <span class="memo-st ${memoMsg.cls}">${memoMsg.t ? esc(memoMsg.t) : saved ? `保存済み（${esc(jstStamp(saved.at))}）` : can ? "未保存（12:00 の分析でコーチが読む）" : notesState === "loading" ? "読み込んでいます…" : "この画面では保存できません（claude.ai で開くと保存できる）"}</span>
+        <span class="memo-st ${memoMsg.cls}">${memoMsg.t ? esc(memoMsg.t) : saved ? `保存済み（${esc(jstStamp(saved.at))}）` : can ? (dbRef ? "未保存（12:00 の分析でコーチが読む）" : "未保存（このブラウザ内に保存）") : notesState === "loading" ? "読み込んでいます…" : "この画面では保存できません"}</span>
       </div>`;
   }
   /* 今週（月〜）の補強の回数。カードの見出しに出す（2026-11-15〜。以前は入力欄の下の薄い字で、0回のまま週が終わっていた）。
      週の後半（木曜〜）に入っても、残りの日数では目標に届かない／ぎりぎりのときは色を立てる。 */
   function memoWk() {
     const g = ((D.season && D.season.goals) || []).find(x => /補強/.test(x.label));
-    if (!g) return "12:00 の分析でコーチが読む";
+    if (!g) return dbRef ? "12:00 の分析でコーチが読む" : "ブラウザ内に保存";
     if (!notesOk()) return "";
     const n = noteDays(mondayOf(viewDay), viewDay).filter(x => x.strength).length;
     const need = Number(g.n) || numOf(g.target) || 0;

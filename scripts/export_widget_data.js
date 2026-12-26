@@ -28,9 +28,10 @@ const MAX_JSON = 1800;
 const args = process.argv.slice(2);
 const hi = args.indexOf("--history");
 const historyDir = hi >= 0 ? args[hi + 1] : null;
-const [src, out] = args.filter((_, i) => hi < 0 || (i !== hi && i !== hi + 1));
+const jsonMode = args.includes("--json");
+const [src, out] = args.filter((a, i) => a !== "--json" && (hi < 0 || (i !== hi && i !== hi + 1)));
 if (!src || !out) {
-  console.error("usage: node scripts/export_widget_data.js <dashboard.html> <out.md> [--history <dir>]");
+  console.error("usage: node scripts/export_widget_data.js <dashboard.html> <out.md|out.json> [--history <dir>] [--json]");
   process.exit(2);
 }
 
@@ -80,6 +81,14 @@ function latestFromHistory(dir, before) {
   return runs[0] || null;
 }
 
+function latestFromEmbeddedHistory(rows, before) {
+  if (!Array.isArray(rows)) return null;
+  const runs = rows
+    .filter((r) => r && typeof r.d === "string" && r.d < before && r.type !== "休養日" && (r.verdict !== "—" || (num(r.km) || 0) > 0))
+    .sort((a, b) => (a.d === b.d ? (b.seq || 1) - (a.seq || 1) : a.d < b.d ? 1 : -1));
+  return runs[0] || null;
+}
+
 const D = loadData(src);
 const today = D.today || {};
 if (!today.date) { console.error("today.date がありません"); process.exit(1); }
@@ -93,7 +102,7 @@ if (!isRest(today)) {
     verdict: today.verdict || "", label: today.verdictLabel || "", note: noteOf(today.points),
   };
 } else {
-  const h = latestFromHistory(historyDir, today.date);
+  const h = latestFromHistory(historyDir, today.date) || latestFromEmbeddedHistory(D.history, today.date);
   last = h
     ? { date: h.d, dow: h.dow || "", type: h.type || "", km: h.km, pace: h.pace, hr: num(h.hr),
         verdict: h.verdict || "", label: h.verdictLabel || "", note: noteOf(h.points) }
@@ -162,9 +171,12 @@ const widget = {
 };
 
 let json = JSON.stringify(widget);
-// 長すぎるときは、ウィジェットで一番後ろに出る plan の note から削る
-if (json.length > MAX_JSON) { widget.plan.forEach((p) => { p.note = ""; }); json = JSON.stringify(widget); }
-if (json.length > MAX_JSON) { console.error(`JSON が ${json.length} 文字あり、上限 ${MAX_JSON} を超えています`); process.exit(1); }
-
-fs.writeFileSync(out, `${PAGE_INTRO}\n\n\`\`\`json\n${json}\n\`\`\`\n`);
+if (!jsonMode) {
+  // Notion 向け: 長すぎるときは、ウィジェットで一番後ろに出る plan の note から削る
+  if (json.length > MAX_JSON) { widget.plan.forEach((p) => { p.note = ""; }); json = JSON.stringify(widget); }
+  if (json.length > MAX_JSON) { console.error(`JSON が ${json.length} 文字あり、上限 ${MAX_JSON} を超えています`); process.exit(1); }
+  fs.writeFileSync(out, `${PAGE_INTRO}\n\n\`\`\`json\n${json}\n\`\`\`\n`);
+} else {
+  fs.writeFileSync(out, json + "\n");
+}
 console.log(`${out} (${json.length} chars) last=${last.date} ${last.verdict} ${last.type} / next=${next ? next.date + " " + next.title : "なし"} / plan=${plan.length}日`);

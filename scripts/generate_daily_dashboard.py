@@ -456,6 +456,7 @@ def fetch_daily_news_grounded(
         "generationConfig": {"temperature": 0.2},
     }
     models_to_try = [model] + [m for m in FALLBACK_MODELS if m != model]
+    time.sleep(3)
     for m_name in models_to_try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={api_key}"
         req = urllib.request.Request(
@@ -464,39 +465,88 @@ def fetch_daily_news_grounded(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            cand = body["candidates"][0]
-            text = cand["content"]["parts"][0]["text"].strip()
-            m_json = re.search(r"\{.*\}", text, flags=re.S)
-            if not m_json:
-                continue
-            item = json.loads(m_json.group(0))
-            u = to_str(item.get("url"))
-            if not re.match(r"^https?://[^\s\"<>]+$", u, flags=re.I) or "docs.google.com" in u:
-                # groundingChunks に URL があれば代替採用
-                chunks = (cand.get("groundingMetadata") or {}).get("groundingChunks") or []
-                for ch in chunks:
-                    wu = ((ch.get("web") or {}).get("uri") or "").strip()
-                    if re.match(r"^https?://", wu, flags=re.I) and "docs.google.com" not in wu:
-                        u = wu
-                        break
-            if not re.match(r"^https?://[^\s\"<>]+$", u, flags=re.I) or "docs.google.com" in u:
-                continue
-            if u in used_urls:
-                continue
-            item["url"] = u
-            if item.get("theme") not in VALID_NEWS_THEMES:
-                item["theme"] = theme
-            if item.get("kind") not in VALID_NEWS_KINDS:
-                item["kind"] = "コラム"
-            print(f"今日の読みものを Google 検索で取得しました ({m_name}): {item.get('title', '')[:40]}")
-            return item
-        except Exception as e:
-            print(f"WARN: news 検索 ({m_name}) スキップ: {e}", file=sys.stderr)
-            continue
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                cand = body["candidates"][0]
+                text = cand["content"]["parts"][0]["text"].strip()
+                m_json = re.search(r"\{.*\}", text, flags=re.S)
+                if not m_json:
+                    break
+                item = json.loads(m_json.group(0))
+                u = to_str(item.get("url"))
+                if not re.match(r"^https?://[^\s\"<>]+$", u, flags=re.I) or "docs.google.com" in u:
+                    # groundingChunks に URL があれば代替採用
+                    chunks = (cand.get("groundingMetadata") or {}).get("groundingChunks") or []
+                    for ch in chunks:
+                        wu = ((ch.get("web") or {}).get("uri") or "").strip()
+                        if re.match(r"^https?://", wu, flags=re.I) and "docs.google.com" not in wu:
+                            u = wu
+                            break
+                if not re.match(r"^https?://[^\s\"<>]+$", u, flags=re.I) or "docs.google.com" in u:
+                    break
+                if u in used_urls:
+                    break
+                item["url"] = u
+                if item.get("theme") not in VALID_NEWS_THEMES:
+                    item["theme"] = theme
+                if item.get("kind") not in VALID_NEWS_KINDS:
+                    item["kind"] = "コラム"
+                print(f"今日の読みものを Google 検索で取得しました ({m_name}): {item.get('title', '')[:40]}")
+                return item
+            except urllib.error.HTTPError as e:
+                if e.code in (429, 500, 502, 503, 504) and attempt < 1:
+                    print(f"WARN: news 検索 ({m_name}) HTTP {e.code} のため 5 秒後にリトライします...", file=sys.stderr)
+                    time.sleep(5)
+                    continue
+                print(f"WARN: news 検索 ({m_name}) スキップ: HTTP Error {e.code}", file=sys.stderr)
+                break
+            except Exception as e:
+                print(f"WARN: news 検索 ({m_name}) スキップ: {e}", file=sys.stderr)
+                break
     return None
+
+
+def summarize_week_from_history(history_rows: list[dict], now_jst: datetime) -> str:
+    """Gemini 呼び出し前に、スプレッドシート履歴から直近7日・前週・当月の確定距離を要約する。"""
+    if not history_rows:
+        return ""
+    today_d = now_jst.date()
+    today_str = today_d.strftime("%Y-%m-%d")
+    ym_prefix = today_d.strftime("%Y-%m-")
+    last7_dates = [today_d - timedelta(days=i) for i in range(6, -1, -1)]
+    prev7_dates = [today_d - timedelta(days=i) for i in range(13, 6, -1)]
+
+    km_by_date: dict[str, float] = {}
+    for r in history_rows:
+        d = r.get("d")
+        if not d:
+            continue
+        km = float(to_num(r.get("km"), 0) or 0)
+        if km > 0:
+            km_by_date[d] = round(km_by_date.get(d, 0.0) + km, 2)
+
+    last7_km = round(sum(km_by_date.get(dt.strftime("%Y-%m-%d"), 0.0) for dt in last7_dates), 2)
+    last7_runs = sum(1 for dt in last7_dates if km_by_date.get(dt.strftime("%Y-%m-%d"), 0.0) > 0)
+    prev7_km = round(sum(km_by_date.get(dt.strftime("%Y-%m-%d"), 0.0) for dt in prev7_dates), 2)
+    month_km = round(sum(v for k, v in km_by_date.items() if k.startswith(ym_prefix) and k <= today_str), 2)
+
+    latest = next((r for r in history_rows if (to_num(r.get("km"), 0) or 0) > 0), None)
+    latest_str = (
+        f"{latest.get('d')} ({latest.get('km')}km / {latest.get('pace') or '—'} / HR {latest.get('hr') or '—'})"
+        if latest
+        else "なし"
+    )
+    day_breakdown = ", ".join(
+        f"{fmt_md(dt)}:{km_by_date.get(dt.strftime('%Y-%m-%d'), 0.0)}km" for dt in last7_dates
+    )
+    return (
+        f"直近7日 ({fmt_md(last7_dates[0])}〜{fmt_md(last7_dates[-1])}): 合計 {last7_km} km（{last7_runs}回） [{day_breakdown}]\n"
+        f"前週7日 ({fmt_md(prev7_dates[0])}〜{fmt_md(prev7_dates[-1])}): 合計 {prev7_km} km\n"
+        f"当月累計 ({today_d.year}-{today_d.month:02d}): {month_km} km\n"
+        f"スプレッドシート上の最新ラン: {latest_str}"
+    )
 
 
 def recompute_week_from_history(data: dict, history_rows: list[dict], now_jst: datetime) -> None:
@@ -624,33 +674,43 @@ def normalize_data(data: dict, now_jst: datetime, doc_id: str) -> dict:
     phase["policy"] = to_str(phase.get("policy"), "—")
     phase["weeklyTarget"] = to_str(phase.get("weeklyTarget"), "85〜95 km")
 
-    # --- news ---
-    news = data.setdefault("news", {})
-    news["title"] = to_str(news.get("title"), "Garmin Running Log 最新状況")
-    news["source"] = to_str(news.get("source"), "Garmin Running Log")
-    news["summary"] = to_str(news.get("summary"), "Googleドライブのランニングログをもとに自動更新しています。")
-    news["takeaway"] = to_str(news.get("takeaway"), "心拍を主・ペースを従に継続確認します。")
-    if news.get("theme") not in VALID_NEWS_THEMES:
-        news["theme"] = "トレーニング"
-    if news.get("kind") not in VALID_NEWS_KINDS:
-        news["kind"] = "コラム"
-    url = to_str(news.get("url"))
-    if not re.match(r"^https?://[^\s\"<>]+$", url, flags=re.I):
-        news["url"] = f"https://docs.google.com/document/d/{doc_id}/edit"
-    pub = to_str(news.get("published"), today_str)
-    if not re.match(r"^\d{4}-\d{2}(-\d{2})?$", pub):
-        pub = today_str
-    elif len(pub) == 7:
-        if pub >= today_d.strftime("%Y-%m"):
-            pub = today_str
+    # --- news（検索失敗時は null のまま非表示にし、架空記事や Google ドライブ URL を出さない） ---
+    raw_news = data.get("news")
+    if isinstance(raw_news, dict):
+        url = to_str(raw_news.get("url"))
+        if not re.match(r"^https?://[^\s\"<>]+$", url, flags=re.I) or "docs.google.com" in url:
+            data["news"] = None
         else:
-            pub = pub + "-01"
+            news = dict(raw_news)
+            news["url"] = url
+            news["title"] = to_str(news.get("title"))
+            news["source"] = to_str(news.get("source"))
+            news["summary"] = to_str(news.get("summary"))
+            news["takeaway"] = to_str(news.get("takeaway"))
+            if not all((news["title"], news["source"], news["summary"], news["takeaway"])):
+                data["news"] = None
+            else:
+                if news.get("theme") not in VALID_NEWS_THEMES:
+                    news["theme"] = WEEKDAY_NEWS_THEMES.get(today_d.weekday(), "トレーニング")
+                if news.get("kind") not in VALID_NEWS_KINDS:
+                    news["kind"] = "コラム"
+                pub = to_str(news.get("published"), today_str)
+                if not re.match(r"^\d{4}-\d{2}(-\d{2})?$", pub):
+                    pub = today_str
+                elif len(pub) == 7:
+                    if pub >= today_d.strftime("%Y-%m"):
+                        pub = today_str
+                    else:
+                        pub = pub + "-01"
+                else:
+                    pub_d = parse_iso_date(pub)
+                    if not pub_d or pub_d > today_d:
+                        pub = today_str
+                news["published"] = pub
+                news.pop("more", None)  # URL検証エラーを避ける
+                data["news"] = news
     else:
-        pub_d = parse_iso_date(pub)
-        if not pub_d or pub_d > today_d:
-            pub = today_str
-    news["published"] = pub
-    news.pop("more", None)  # URL検証エラーを避ける
+        data["news"] = None
 
     # --- today ---
     today = data.setdefault("today", {})
@@ -925,6 +985,9 @@ def normalize_data(data: dict, now_jst: datetime, doc_id: str) -> dict:
             row["bbLow"] = None
             row["stress"] = None
             row["steps"] = None
+        # 睡眠スコア(0-100)の欄に睡眠時間(例: 7, 8, 9)を誤入力した場合をガード
+        if row["sleep"] is not None and row["sleep"] <= 15 and (row["sleepMin"] or 0) >= 120:
+            row["sleep"] = None
         norm_h_days.append(row)
     health["days"] = norm_h_days
     health["read"] = to_str(health.get("read"), "最新ログの確定値をもとに回復状況を確認しています。")
@@ -939,8 +1002,10 @@ def build_prompt(
     now_jst: datetime,
     doc_text: str,
     profile_text: str,
+    instructions_text: str,
     doc_id: str,
     prev_summary: str = "",
+    week_summary: str = "",
 ) -> str:
     today_d = now_jst.date()
     today_str = today_d.strftime("%Y-%m-%d")
@@ -953,21 +1018,29 @@ def build_prompt(
     last7_labels = ", ".join(f"{fmt_md(today_d - timedelta(days=i))}({DOW_JA[(today_d - timedelta(days=i)).weekday()]})" for i in range(6, -1, -1))
     next7_labels = ", ".join(f"{fmt_md(today_d + timedelta(days=i))}({DOW_JA[(today_d + timedelta(days=i)).weekday()]})" for i in range(1, 8))
     prev_block = f"\n=== 前日のコーチ評価・予定（引き継ぎ参考） ===\n{prev_summary}\n" if prev_summary else ""
+    week_block = (
+        f"\n=== 機械集計済みの走行距離・直近ラン（最優先の正。本文・axes・issues は必ずこの数値と一致させること） ===\n{week_summary}\n"
+        if week_summary
+        else ""
+    )
 
-    return f"""あなたは専属ランニングコーチです。以下の「athlete_profile.md」と「Garmin Running Log」だけを使い、
+    return f"""あなたは専属ランニングコーチです。以下の「athlete_profile.md」「分析手順書」「機械集計済みの走行距離」「Garmin Running Log」だけを使い、
 dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オブジェクトを1つだけ返してください。
 
 【絶対ルール】
 - ログに無い数字は絶対に作らない・推測しない。欠測や途中値は null にする。
+- 週間距離・当月距離・直近ランは「機械集計済みの走行距離」を唯一の正とし、axes / issues / good / headline の本文に矛盾する距離を絶対に書かない。
 - ログ先頭の「最終更新: YYYY-MM-DD HH:MM JST」が今日（{today_str}）でなければ、
   `meta.sourceFresh` を `false` にし、`today.type` を `"休養日"`、`today.verdict` を `"—"`、`today.verdictLabel` を `"データ未更新"`、`today.stats` と `today.laps` を空配列 `[]` にし、`issues` の先頭にデータ鮮度の注意を書く。
 - ログが今日（{today_str}）更新されていて今日は走っていない場合は、`meta.sourceFresh` を `true`、`today.type` を `"休養日"`、`today.verdict` を `"—"`、`today.verdictLabel` を `"休養日"` とする（`"データ未更新"` は絶対に使わない）。
-- `today.points` は 3〜5 個作り、good 以外の項目には `action`（日付 M/D を含む次の行動1文）を書く。
+- `today.points` は休養日も含め必ず 3〜5 個作り、good 以外の項目には `action`（日付 M/D を含む次の行動1文）を書く。
+- `axes` は必ず次の 4 軸をこの順番・この名称で出力する: `ペース管理`, `心拍コントロール`, `フォーム指標`, `疲労・コンディション`。
 - `health.days` と `week.days` は今日を末尾にした昇順7日（{last7_labels}）にする。当日（{fmt_md(today_d)}）の `bbLow` / `stress` / `steps` は必ず `null`。
+- `health.days[].sleep` は **Garmin の睡眠スコア（0〜100 の整数、不明なら null）** を入れる。睡眠時間（時間数）を入れてはいけない。睡眠時間は `sleepMin`（分）に入れる。
 - `weekPlan.days` は明日から連続7日（{next7_labels}）にし、Phase の規定に沿って組む（質練習の本数下限・休養日上限を守る。落とす場合は理由を `aim` と `issues` に明記）。
-- `state` は axes / stats / summary すべて `good/warn/crit`（stats/summaryは `ok/warn/crit`）を使い、`bad` は使わない。
+- `state` は axes は `good/warn/crit`、stats / health.summary は `ok/warn/crit` を使い、`bad` は使わない。
 - `health.summary` の「安静時心拍」「平均ストレス」には `"lowerIsBetter": true` を付ける。
-- `news.theme` は `研究・科学 / トレーニング / レース・大会 / 栄養・回復 / シューズ・ギア / コラム・人物 / メンタル・戦略` のいずれか、`news.kind` は `ニュース / コラム / 研究` のいずれか。
+- `news` は別処理（Google 検索）で埋めるため、ここでは必ず `null` にする（架空の記事や Google ドライブ URL を作らない）。
 - 上下動は cm のまま扱う（×10 しない）。
 - Markdown のコードフェンスや説明文は付けず、純粋な JSON オブジェクトのみ返す。
 
@@ -977,7 +1050,7 @@ dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オ
 【出力 JSON スキーマ】
 {{
   "meta": {{ "generatedAt": "{gen_at}", "sourceUpdatedAt": "ログ先頭の最終更新日時", "sourceFresh": true }},
-  "news": {{ "theme": "トレーニング", "kind": "コラム", "title": "...", "source": "...", "url": "https://docs.google.com/document/d/{doc_id}/edit", "published": "{today_str}", "summary": "...", "takeaway": "..." }},
+  "news": null,
   "race": {{ "name": "...", "date": "YYYY-MM-DD", "goal": "...", "pace": "...", "daysLeft": 0 }},
   "tuneup": {{ "name": "...", "date": "YYYY-MM-DD", "daysLeft": 0 }},
   "phase": {{ "name": "...", "window": "...", "policy": "...", "weeklyTarget": "..." }},
@@ -991,7 +1064,12 @@ dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オ
     "effect": "—",
     "laps": []
   }},
-  "axes": [ {{ "name": "ペース管理", "state": "good|warn|crit", "summary": "..." }} ],
+  "axes": [
+    {{ "name": "ペース管理", "state": "good|warn|crit", "summary": "..." }},
+    {{ "name": "心拍コントロール", "state": "good|warn|crit", "summary": "..." }},
+    {{ "name": "フォーム指標", "state": "good|warn|crit", "summary": "..." }},
+    {{ "name": "疲労・コンディション", "state": "good|warn|crit", "summary": "..." }}
+  ],
   "good": [ "..." ],
   "issues": [ "..." ],
   "tomorrow": {{
@@ -1020,9 +1098,12 @@ dashboard/index.html の `const DATA = ...` にそのまま差し込む JSON オ
     "read": "..."
   }}
 }}
-{prev_block}
+{prev_block}{week_block}
 === athlete_profile.md（全文） ===
 {profile_text}
+
+=== 分析手順書（claude_project_running_instructions.md） ===
+{instructions_text}
 
 === Garmin Running Log (Document) ===
 {doc_text[:45000]}
@@ -1048,6 +1129,8 @@ def main() -> int:
     today_str = now_jst.date().strftime("%Y-%m-%d")
     profile_path = ROOT / "docs" / "athlete_profile.md"
     profile_text = profile_path.read_text(encoding="utf-8")
+    instructions_path = ROOT / "docs" / "claude_project_running_instructions.md"
+    instructions_text = instructions_path.read_text(encoding="utf-8") if instructions_path.exists() else ""
 
     print(f"Google ドライブからログを取得中 ({doc_id})...")
     doc_text = read_drive_doc_text(doc_id, sa_json)
@@ -1082,13 +1165,17 @@ def main() -> int:
         except Exception as e:
             print(f"WARN: 過去履歴の取得に失敗しましたが続行します ({e})", file=sys.stderr)
 
-    print(f"Gemini API ({model}) で日次データを生成中...")
-    data = call_gemini_json(api_key, model, build_prompt(now_jst, doc_text, profile_text, doc_id, prev_summary))
+    week_summary = summarize_week_from_history(history_rows, now_jst)
 
-    # 実在ニュース記事を Google 検索グラウンディングで取得（失敗時は Gemini 生成分を維持）
-    grounded_news = fetch_daily_news_grounded(api_key, model, now_jst, used_urls)
-    if grounded_news:
-        data["news"] = grounded_news
+    print(f"Gemini API ({model}) で日次データを生成中...")
+    data = call_gemini_json(
+        api_key,
+        model,
+        build_prompt(now_jst, doc_text, profile_text, instructions_text, doc_id, prev_summary, week_summary),
+    )
+
+    # 実在ニュース記事を Google 検索グラウンディングで取得（失敗時は null にして架空記事を出さない）
+    data["news"] = fetch_daily_news_grounded(api_key, model, now_jst, used_urls)
 
     data = normalize_data(data, now_jst, doc_id)
     recompute_week_from_history(data, history_rows, now_jst)
