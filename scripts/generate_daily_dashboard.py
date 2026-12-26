@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -284,12 +285,24 @@ def call_gemini_json(api_key: str, model: str, prompt: str) -> dict:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        err = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Gemini API HTTP {e.code}: {err[:500]}") from e
+    last_err: Exception | None = None
+    body: dict | None = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as e:
+            err = e.read().decode("utf-8", errors="replace")
+            last_err = RuntimeError(f"Gemini API HTTP {e.code}: {err[:500]}")
+            if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                wait = 5 * (attempt + 1)
+                print(f"Gemini API HTTP {e.code} のため {wait} 秒後にリトライします ({attempt + 1}/3)...", file=sys.stderr)
+                time.sleep(wait)
+                continue
+            raise last_err from e
+    if body is None:
+        raise last_err or RuntimeError("Gemini API 呼び出しに失敗しました")
 
     text = body["candidates"][0]["content"]["parts"][0]["text"].strip()
     # 念のためコードフェンスが混じっていても剥がす
