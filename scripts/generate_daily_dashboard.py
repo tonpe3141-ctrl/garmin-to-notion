@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOC_ID = "1OnOX6UxztuNBqixW8g8-N8YljathVDJ26HboLNdQISU"
 DEFAULT_SHEET_ID = "1WHPNLA2xdDOHBB4aUMVaQyzOnSFZg0Xl-qFLwVLTc_Y"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
-FALLBACK_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
+FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview")
 JST = timezone(timedelta(hours=9))
 DOW_JA = ["月", "火", "水", "木", "金", "土", "日"]
 VALID_ZONES = {"E", "S", "M", "T", "R", "rest"}
